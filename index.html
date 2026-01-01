@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OSM 路线 Demo（Photon + OSRM + Leaflet）</title>
+
+  <!-- Leaflet (CDN) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    #app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+    #topbar {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 10px;
+      padding: 10px;
+      border-bottom: 1px solid #eee;
+      align-items: end;
+    }
+    .field label { display: block; font-size: 12px; color: #555; margin-bottom: 4px; }
+    .field input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      outline: none;
+    }
+    button {
+      padding: 9px 12px;
+      border: 1px solid #ddd;
+      background: #fff;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    button:hover { background: #f7f7f7; }
+    #content { display: grid; grid-template-columns: 1fr 360px; height: 100%; }
+    #map { height: 100%; }
+    #panel {
+      border-left: 1px solid #eee;
+      padding: 10px;
+      overflow: auto;
+    }
+    #status { font-size: 13px; color: #444; margin-bottom: 8px; }
+    #summary { font-size: 13px; color: #222; margin: 8px 0 10px; }
+    #steps { font-size: 12px; line-height: 1.45; padding-left: 18px; }
+    code.small { font-size: 12px; }
+    .hint { font-size: 12px; color: #666; margin-top: 6px; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <div class="field">
+      <label>起点（Photon 地理编码）</label>
+      <input id="start" value="北京 中湾国际" />
+    </div>
+    <div class="field">
+      <label>终点（Photon 地理编码）</label>
+      <input id="end" value="北京大兴国际机场" />
+    </div>
+    <div>
+      <button id="go">规划路线</button>
+      <div class="hint">提示：若“中湾国际”不唯一，写得更具体（区/路名/大厦全名）更稳。</div>
+    </div>
+  </div>
+
+  <div id="content">
+    <div id="map"></div>
+    <div id="panel">
+      <div id="status">准备就绪。</div>
+      <div id="summary"></div>
+      <ol id="steps"></ol>
+      <hr />
+      <div class="hint">
+        数据来源：Photon(komoot) + OSRM 公共 demo + OSM 标准瓦片。仅适合调试/演示，勿高频调用。
+      </div>
+      <div class="hint">
+        Debug：打开开发者工具 Console 可看原始 JSON。
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ---- Endpoints ----
+  const PHOTON = "https://photon.komoot.io/api/";
+  const OSRM_ROUTE = "https://router.project-osrm.org/route/v1/driving/";
+
+  // ---- Map init ----
+  const map = L.map('map', { zoomControl: true }).setView([39.9042, 116.4074], 10);
+
+  // OSM standard tiles (demo use only; respect tile usage policy)
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  let startMarker = null;
+  let endMarker = null;
+  let routeLine = null;
+
+  const statusEl = document.getElementById('status');
+  const summaryEl = document.getElementById('summary');
+  const stepsEl = document.getElementById('steps');
+
+  function setStatus(msg) {
+    statusEl.textContent = msg;
+  }
+
+  function clearUI() {
+    summaryEl.textContent = "";
+    stepsEl.innerHTML = "";
+    if (startMarker) { map.removeLayer(startMarker); startMarker = null; }
+    if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
+    if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+  }
+
+  function fmtKm(meters) { return (meters / 1000).toFixed(2) + " km"; }
+  function fmtMin(seconds) { return (seconds / 60).toFixed(1) + " 分钟"; }
+
+  // ---- Photon geocode ----
+  async function geocodePhoton(q) {
+    const url = new URL(PHOTON);
+    url.searchParams.set("q", q);
+    url.searchParams.set("limit", "10");
+    url.searchParams.set("lang", "zh");
+
+    const res = await fetch(url.toString(), { method: "GET" });
+    if (!res.ok) throw new Error(`Photon HTTP ${res.status}`);
+    const data = await res.json();
+    console.log("Photon:", q, data);
+
+    const feats = (data && data.features) ? data.features : [];
+    if (!feats.length) return null;
+
+    // 简单挑选：优先包含“北京”
+    const scored = feats.map(f => {
+      const p = f.properties || {};
+      const text = [p.name, p.city, p.state, p.country].filter(Boolean).join(" ");
+      let s = 0;
+      if (text.includes("北京")) s += 10;
+      if (p.country && (p.country === "China" || p.country === "CN" || p.country.includes("China"))) s += 2;
+      const type = (p.type || "").toLowerCase();
+      if (type === "city" || type === "airport" || type === "aerodrome") s += 1;
+      return { f, s, text };
+    }).sort((a, b) => b.s - a.s);
+
+    const best = scored[0].f;
+    const [lon, lat] = best.geometry.coordinates;
+    const p = best.properties || {};
+    const name = p.name || q;
+    return { lat, lon, name, raw: best };
+  }
+
+  // ---- OSRM route ----
+  async function routeOSRM(start, end) {
+    const coords = `${start.lon},${start.lat};${end.lon},${end.lat}`;
+    const url = new URL(OSRM_ROUTE + coords);
+    url.searchParams.set("steps", "true");
+    url.searchParams.set("geometries", "geojson");
+    url.searchParams.set("overview", "full");
+
+    const res = await fetch(url.toString(), { method: "GET" });
+    if (!res.ok) throw new Error(`OSRM HTTP ${res.status}`);
+    const data = await res.json();
+    console.log("OSRM:", data);
+    if (data.code !== "Ok" || !data.routes || !data.routes.length) {
+      throw new Error("OSRM 返回非 Ok 或无 routes");
+    }
+    return data.routes[0];
+  }
+
+  function maneuverText(step) {
+    const m = step.maneuver || {};
+    const type = m.type || "";
+    const mod = m.modifier || "";
+    const name = step.name || "";
+    // 调试展示用：不做复杂本地化
+    const parts = [];
+    if (type) parts.push(type);
+    if (mod) parts.push(mod);
+    if (name) parts.push("→ " + name);
+    return parts.join(" ");
+  }
+
+  async function plan() {
+    const startQ = document.getElementById("start").value.trim();
+    const endQ = document.getElementById("end").value.trim();
+    if (!startQ || !endQ) return;
+
+    clearUI();
+    setStatus("地理编码中…");
+
+    let start, end;
+    try {
+      start = await geocodePhoton(startQ);
+      if (!start) throw new Error("起点没找到（Photon 无结果）");
+      end = await geocodePhoton(endQ);
+      if (!end) throw new Error("终点没找到（Photon 无结果）");
+    } catch (e) {
+      setStatus("地理编码失败：" + e.message);
+      return;
+    }
+
+    startMarker = L.marker([start.lat, start.lon]).addTo(map).bindPopup("起点：" + start.name);
+    endMarker = L.marker([end.lat, end.lon]).addTo(map).bindPopup("终点：" + end.name);
+
+    setStatus("计算路线中（OSRM）…");
+
+    let route;
+    try {
+      route = await routeOSRM(start, end);
+    } catch (e) {
+      setStatus("路线失败：" + e.message);
+      return;
+    }
+
+    // Draw route line
+    const geom = route.geometry; // GeoJSON LineString
+    routeLine = L.geoJSON(geom, {
+      style: { weight: 5, opacity: 0.8 }
+    }).addTo(map);
+
+    // Fit bounds
+    const bounds = routeLine.getBounds();
+    map.fitBounds(bounds.pad(0.15));
+
+    // Summary
+    summaryEl.innerHTML = `
+      <div><b>起点：</b>${escapeHtml(start.name)} <code class="small">(${start.lat.toFixed(6)}, ${start.lon.toFixed(6)})</code></div>
+      <div><b>终点：</b>${escapeHtml(end.name)} <code class="small">(${end.lat.toFixed(6)}, ${end.lon.toFixed(6)})</code></div>
+      <div style="margin-top:6px;"><b>总里程：</b>${fmtKm(route.distance)}　<b>预计用时：</b>${fmtMin(route.duration)}</div>
+    `;
+
+    // Steps (first ~40)
+    stepsEl.innerHTML = "";
+    let count = 0;
+    for (const leg of (route.legs || [])) {
+      for (const step of (leg.steps || [])) {
+        count++;
+        const li = document.createElement("li");
+        li.textContent = `${maneuverText(step)}（约 ${Math.round(step.distance)} m）`;
+        stepsEl.appendChild(li);
+        if (count >= 40) break;
+      }
+      if (count >= 40) break;
+    }
+
+    setStatus("完成 ✅（已绘制路线）");
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+    }[c]));
+  }
+
+  document.getElementById("go").addEventListener("click", plan);
+  // 自动跑一次
+  plan();
+</script>
+</body>
+</html>
+
