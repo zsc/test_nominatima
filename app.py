@@ -125,7 +125,7 @@ def index() -> Response:
   <div id="top">
     <div>
       <label>起点</label>
-      <input id="start" value="北京 中湾国际">
+      <input id="start" value="北京 大恒科技大厦">
     </div>
     <div>
       <label>终点</label>
@@ -137,7 +137,7 @@ def index() -> Response:
     </div>
     <div>
       <button id="go">规划路线</button>
-      <div class="hint">提示：如果“中湾国际”不唯一，写更具体（区/路名/楼名）更稳。</div>
+      <div class="hint">提示：如果不唯一，写更具体（区/路名/楼名）更稳。</div>
     </div>
   </div>
 

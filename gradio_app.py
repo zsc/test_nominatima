@@ -211,7 +211,7 @@ with gr.Blocks(title="OSM 路线 Demo（Nominatim + OSRM + Folium）") as demo:
     )
 
     with gr.Row():
-        start_in = gr.Textbox(label="起点", value="北京 中湾国际")
+        start_in = gr.Textbox(label="起点", value="北京 大恒科技大厦")
         end_in = gr.Textbox(label="终点", value="北京大兴国际机场")
     email_in = gr.Textbox(label="Email（建议填真实可联系邮箱）", placeholder="your_name@example.com")
 

@@ -91,9 +91,7 @@ def pretty_maneuver(step):
 
 def main():
     start_candidates = [
-        "北京 中湾国际",
-        "中湾国际 北京",
-        "中湾国际大厦 北京",  # 如果你知道更精确名称/区县，放这里更稳
+        "大恒科技大厦 北京",
     ]
     end_candidates = [
         "北京大兴国际机场",
@@ -102,7 +100,7 @@ def main():
 
     start_q, start = geocode_with_fallback(start_candidates)
     if not start:
-        raise RuntimeError("起点没地理编码到：请把“中湾国际”的更精确地址（区/路/门牌）加到候选列表里。")
+        raise RuntimeError("起点没地理编码到：请把更精确地址（区/路/门牌）加到候选列表里。")
 
     time.sleep(1.1)  # 再次遵守 Nominatim 频率
     end_q, end = geocode_with_fallback(end_candidates)
